@@ -17,7 +17,9 @@ pub fn write_results_csv(output: &std::path::Path, mut recs: Vec<Rec>) -> Result
         Box::new(File::create(output).with_context(|| format!("creating {}", output.display()))?)
     };
 
-    let mut w = csv::WriterBuilder::new().has_headers(false).from_writer(&mut out);
+    let mut w = csv::WriterBuilder::new()
+        .has_headers(false)
+        .from_writer(&mut out);
     for r in recs {
         w.write_record(&[r.path, r.size.to_string(), r.hash_hex])?;
     }
@@ -43,8 +45,16 @@ mod tests {
         let tf = NamedTempFile::new().unwrap();
         let out_path = tf.path().to_path_buf();
         let recs = vec![
-            Rec { path: "z.txt".into(), size: 1, hash_hex: "h1".into() },
-            Rec { path: "a.txt".into(), size: 2, hash_hex: "h2".into() },
+            Rec {
+                path: "z.txt".into(),
+                size: 1,
+                hash_hex: "h1".into(),
+            },
+            Rec {
+                path: "a.txt".into(),
+                size: 2,
+                hash_hex: "h2".into(),
+            },
         ];
         write_results_csv(&out_path, recs).unwrap();
         let s = std::fs::read_to_string(&out_path).unwrap();

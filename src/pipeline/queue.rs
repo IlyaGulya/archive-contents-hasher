@@ -1,5 +1,8 @@
 use indicatif::ProgressBar;
-use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::thread;
 use std::time::Duration;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
@@ -19,8 +22,16 @@ pub struct QueueBytesPolicy {
 }
 
 impl QueueBytesPolicy {
-    pub fn new(pb_qbytes: ProgressBar, q_bytes: Arc<AtomicU64>, q_cap_bytes: Arc<AtomicU64>) -> Self {
-        Self { pb_qbytes, q_bytes, q_cap_bytes }
+    pub fn new(
+        pb_qbytes: ProgressBar,
+        q_bytes: Arc<AtomicU64>,
+        q_cap_bytes: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            pb_qbytes,
+            q_bytes,
+            q_cap_bytes,
+        }
     }
 }
 
@@ -31,10 +42,19 @@ impl EnqueuePolicy for QueueBytesPolicy {
             let cap = self.q_cap_bytes.load(Ordering::Relaxed);
             let cur = self.q_bytes.load(Ordering::Relaxed);
             if cur + needed <= cap {
-                if announced { debug(format!("permit granted: cur={cur}, cap={cap}, need={needed}")); }
+                if announced {
+                    debug(format!(
+                        "permit granted: cur={cur}, cap={cap}, need={needed}"
+                    ));
+                }
                 break;
             }
-            if !announced { debug(format!("waiting for permit: cur={cur}, cap={cap}, need={needed}")); announced = true; }
+            if !announced {
+                debug(format!(
+                    "waiting for permit: cur={cur}, cap={cap}, need={needed}"
+                ));
+                announced = true;
+            }
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -115,16 +135,25 @@ pub fn init_queue_cap(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::progress::setup_progress;
     use crate::args::Args;
+    use crate::progress::setup_progress;
     use clap::Parser;
     use std::time::Instant;
 
     #[test]
     fn fixed_cap_sets_progress_length() {
         let args = Args::try_parse_from([
-            "prog","in","out","--queue-mem-mb","128","--threads","2","--chunk-bytes","1048576"
-        ]).unwrap();
+            "prog",
+            "in",
+            "out",
+            "--queue-mem-mb",
+            "128",
+            "--threads",
+            "2",
+            "--chunk-bytes",
+            "1048576",
+        ])
+        .unwrap();
         let p = setup_progress(100);
         let (cap, h) = init_queue_cap(&args, &p.pb_qbytes);
         let _ = h.join();

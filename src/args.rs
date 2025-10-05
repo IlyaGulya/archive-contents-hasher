@@ -41,6 +41,11 @@ pub struct Args {
     #[arg(long, default_value_t = 8_usize)]
     pub queue_window_chunks: usize,
 
+    /// Threshold to treat files as "small" in streaming mode (bytes)
+    /// Small files are fully buffered and hashed by worker threads when reading compressed archives
+    #[arg(long, default_value_t = 1_usize * 1024 * 1024)] // 1 MiB
+    pub small_file_threshold: usize,
+
     /// Enable verbose debug logging to stderr
     #[arg(long, default_value_t = false)]
     pub debug: bool,
@@ -52,11 +57,7 @@ mod tests {
 
     #[test]
     fn parse_defaults() {
-        let a = Args::try_parse_from([
-            "prog",
-            "input.tar",
-            "-",
-        ]).expect("parse");
+        let a = Args::try_parse_from(["prog", "input.tar", "-"]).expect("parse");
 
         assert_eq!(a.input, PathBuf::from("input.tar"));
         assert_eq!(a.output, PathBuf::from("-"));
@@ -67,6 +68,7 @@ mod tests {
         assert!(a.queue_mem_mb.is_none());
         assert_eq!(a.mem_refresh_ms, 1000);
         assert_eq!(a.queue_window_chunks, 8);
+        assert_eq!(a.small_file_threshold, 1 * 1024 * 1024);
     }
 
     #[test]
@@ -75,14 +77,24 @@ mod tests {
             "prog",
             "in.tar",
             "out.csv",
-            "--threads","3",
-            "--chunk-bytes","1024",
-            "--queue-mul","5",
-            "--reserve-free-mb","256",
-            "--queue-mem-mb","128",
-            "--mem-refresh-ms","250",
-            "--queue-window-chunks","2",
-        ]).expect("parse overrides");
+            "--threads",
+            "3",
+            "--chunk-bytes",
+            "1024",
+            "--queue-mul",
+            "5",
+            "--reserve-free-mb",
+            "256",
+            "--queue-mem-mb",
+            "128",
+            "--mem-refresh-ms",
+            "250",
+            "--queue-window-chunks",
+            "2",
+            "--small-file-threshold",
+            "2048",
+        ])
+        .expect("parse overrides");
 
         assert_eq!(a.threads, 3);
         assert_eq!(a.chunk_bytes, 1024);
@@ -91,5 +103,6 @@ mod tests {
         assert_eq!(a.queue_mem_mb, Some(128));
         assert_eq!(a.mem_refresh_ms, 250);
         assert_eq!(a.queue_window_chunks, 2);
+        assert_eq!(a.small_file_threshold, 2048);
     }
 }

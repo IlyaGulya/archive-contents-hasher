@@ -1,6 +1,6 @@
-use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
-use std::time::Duration;
+use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 static TICKS_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -18,7 +18,13 @@ pub struct Progress {
 }
 
 pub fn setup_progress(tar_bytes: u64) -> Progress {
-    let mp = MultiProgress::new();
+    let plain =
+        std::env::var("ACH_PLAIN").ok().as_deref() == Some("1") || !atty::is(atty::Stream::Stderr);
+    let mp = if plain {
+        MultiProgress::with_draw_target(ProgressDrawTarget::hidden())
+    } else {
+        MultiProgress::new()
+    };
     let enable_ticks = TICKS_ENABLED.load(Ordering::Relaxed);
 
     // Data hashed (bytes, of discovered) — no ETA per request
@@ -57,28 +63,38 @@ pub fn setup_progress(tar_bytes: u64) -> Progress {
     pb_total.set_style(style_bytes_total.clone());
     pb_total.set_prefix("Data hashed (bytes, of discovered)");
     pb_total.set_message("scanning… totals growing");
-    if enable_ticks { pb_total.enable_steady_tick(Duration::from_millis(120)); }
+    if enable_ticks {
+        pb_total.enable_steady_tick(Duration::from_millis(120));
+    }
 
     let pb_files = mp.add(ProgressBar::new(0));
     pb_files.set_style(style_files.clone());
     pb_files.set_prefix("Files hashed (done / found)");
     pb_files.set_message("scanning… totals growing");
-    if enable_ticks { pb_files.enable_steady_tick(Duration::from_millis(200)); }
+    if enable_ticks {
+        pb_files.enable_steady_tick(Duration::from_millis(200));
+    }
 
     let pb_index = mp.add(ProgressBar::new(0));
     pb_index.set_style(style_index.clone());
     pb_index.set_prefix("Files found (during scan)");
-    if enable_ticks { pb_index.enable_steady_tick(Duration::from_millis(250)); }
+    if enable_ticks {
+        pb_index.enable_steady_tick(Duration::from_millis(250));
+    }
 
     let pb_qbytes = mp.add(ProgressBar::new(0));
     pb_qbytes.set_style(style_qbytes.clone());
     pb_qbytes.set_prefix("Staged in pipeline (bytes)");
-    if enable_ticks { pb_qbytes.enable_steady_tick(Duration::from_millis(200)); }
+    if enable_ticks {
+        pb_qbytes.enable_steady_tick(Duration::from_millis(200));
+    }
 
     let pb_archive = mp.add(ProgressBar::new(tar_bytes));
     pb_archive.set_style(style_archive);
     pb_archive.set_prefix("Scanning .tar (bytes through file)");
-    if enable_ticks { pb_archive.enable_steady_tick(Duration::from_millis(200)); }
+    if enable_ticks {
+        pb_archive.enable_steady_tick(Duration::from_millis(200));
+    }
 
     Progress {
         _mp: mp,

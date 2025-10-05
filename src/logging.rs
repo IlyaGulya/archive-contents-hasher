@@ -12,4 +12,3 @@ pub fn debug(msg: impl AsRef<str>) {
         eprintln!("[dbg {:?}] {}", tid, msg.as_ref());
     }
 }
-

@@ -12,3 +12,8 @@ pub struct Rec {
     pub hash_hex: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct MemJob {
+    pub path: String,
+    pub data: Vec<u8>,
+}
