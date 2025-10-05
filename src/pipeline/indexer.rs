@@ -7,6 +7,7 @@ use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
 use crate::args::Args;
 use crate::progress::Progress;
 use crate::pipeline::EnqueuePolicy;
+use crate::logging::debug;
 use crate::types::Job;
 
 pub fn index_tar_entries(
@@ -19,6 +20,7 @@ pub fn index_tar_entries(
     enqueue: &dyn EnqueuePolicy,
 ) -> Result<()> {
     let mut ar = tar::Archive::new(f);
+    let mut files = 0usize;
     for e in ar.entries_with_seek()? {
         let entry = match e {
             Ok(x) => x,
@@ -26,7 +28,9 @@ pub fn index_tar_entries(
         };
 
         let header_pos = entry.raw_file_position();
-        let data_off = header_pos + 512;
+        // tar::Entry::raw_file_position here appears to point to the start of the data area
+        // for entries_with_seek; use it directly for data offset.
+        let data_off = header_pos;
 
         let header = entry.header();
         let size = header.size().unwrap_or(0);
@@ -52,9 +56,62 @@ pub fn index_tar_entries(
         let window_bytes = (args.queue_window_chunks as u64) * (args.chunk_bytes as u64);
         let job_cost = std::cmp::min(size, window_bytes);
 
+        debug(format!("indexer enqueue: path={path} size={size} cost={job_cost}"));
         enqueue.wait_permit(job_cost);
         let _ = tx.send(Job { path, off: data_off, size });
         enqueue.account_enqueued(job_cost);
+        files += 1;
     }
+    debug(format!("indexer done: files={files}"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::setup_progress;
+    use crate::pipeline::EnqueuePolicy;
+    use tempfile::NamedTempFile;
+    use crossbeam_channel as chan;
+    use clap::Parser;
+
+    struct NoopPolicy;
+    impl EnqueuePolicy for NoopPolicy {
+        fn wait_permit(&self, _needed: u64) {}
+        fn account_enqueued(&self, _cost: u64) {}
+    }
+
+    #[test]
+    fn indexes_files_and_updates_bars() {
+        // build small tar
+        let tf = NamedTempFile::new().unwrap();
+        {
+            let file = std::fs::File::create(tf.path()).unwrap();
+            let mut builder = tar::Builder::new(file);
+            let data = b"x";
+            let mut h = tar::Header::new_gnu();
+            h.set_path("a.txt").unwrap();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            builder.append(&h, &data[..]).unwrap();
+            builder.finish().unwrap();
+        }
+        let md = std::fs::metadata(tf.path()).unwrap();
+        let tar_bytes = md.len();
+
+        let args = crate::args::Args::try_parse_from(["prog","in","out"]).unwrap();
+        let p = setup_progress(tar_bytes);
+        let (tx, rx) = chan::bounded::<Job>(4);
+        let file = std::fs::File::open(tf.path()).unwrap();
+        let total = Arc::new(AtomicU64::new(0));
+        let policy = NoopPolicy;
+
+        index_tar_entries(&file, tar_bytes, &args, &tx, &p, &total, &policy).unwrap();
+        drop(tx);
+        let jobs: Vec<Job> = rx.try_iter().collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(p.pb_files.length().unwrap_or(0), 1);
+        assert_eq!(p.pb_total.length().unwrap_or(0), jobs[0].size);
+    }
 }

@@ -5,6 +5,7 @@ use std::time::Duration;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
 use crate::args::Args;
+use crate::logging::debug;
 
 pub trait EnqueuePolicy: Send + Sync {
     fn wait_permit(&self, needed: u64);
@@ -25,10 +26,15 @@ impl QueueBytesPolicy {
 
 impl EnqueuePolicy for QueueBytesPolicy {
     fn wait_permit(&self, needed: u64) {
+        let mut announced = false;
         loop {
             let cap = self.q_cap_bytes.load(Ordering::Relaxed);
             let cur = self.q_bytes.load(Ordering::Relaxed);
-            if cur + needed <= cap { break; }
+            if cur + needed <= cap {
+                if announced { debug(format!("permit granted: cur={cur}, cap={cap}, need={needed}")); }
+                break;
+            }
+            if !announced { debug(format!("waiting for permit: cur={cur}, cap={cap}, need={needed}")); announced = true; }
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -36,6 +42,7 @@ impl EnqueuePolicy for QueueBytesPolicy {
     fn account_enqueued(&self, cost: u64) {
         let now = self.q_bytes.fetch_add(cost, Ordering::Relaxed) + cost;
         self.pb_qbytes.set_position(now);
+        debug(format!("account_enqueued: +{cost} => {now}"));
     }
 }
 
@@ -76,6 +83,7 @@ pub fn init_queue_cap(
             initial_cap as f64 / (1024.0 * 1024.0),
             reserve_free_mb
         ));
+        debug(format!("init_queue_cap: initial_cap={initial_cap}"));
 
         if queue_mem_mb.is_none() {
             let q_cap_bytes = q_cap_bytes_clone;
@@ -94,6 +102,7 @@ pub fn init_queue_cap(
                         new_cap as f64 / (1024.0 * 1024.0),
                         reserve_free_mb
                     ));
+                    debug(format!("queue cap changed: {old} -> {new_cap}"));
                 }
                 thread::sleep(Duration::from_millis(mem_refresh_ms));
             }
@@ -103,3 +112,55 @@ pub fn init_queue_cap(
     (q_cap_bytes, handle)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::setup_progress;
+    use crate::args::Args;
+    use clap::Parser;
+    use std::time::Instant;
+
+    #[test]
+    fn fixed_cap_sets_progress_length() {
+        let args = Args::try_parse_from([
+            "prog","in","out","--queue-mem-mb","128","--threads","2","--chunk-bytes","1048576"
+        ]).unwrap();
+        let p = setup_progress(100);
+        let (cap, h) = init_queue_cap(&args, &p.pb_qbytes);
+        let _ = h.join();
+        let v = cap.load(Ordering::Relaxed);
+        assert!(v >= 64 * 1024 * 1024);
+        assert_eq!(p.pb_qbytes.length().unwrap_or(0), v);
+    }
+
+    #[test]
+    fn queue_bytes_policy_accounts_and_waits() {
+        let p = setup_progress(50);
+        let q_bytes = Arc::new(AtomicU64::new(0));
+        let q_cap = Arc::new(AtomicU64::new(4));
+        let policy = QueueBytesPolicy::new(p.pb_qbytes.clone(), q_bytes.clone(), q_cap.clone());
+
+        // Immediate permit
+        policy.wait_permit(3);
+        policy.account_enqueued(3);
+        assert_eq!(q_bytes.load(Ordering::Relaxed), 3);
+        assert_eq!(p.pb_qbytes.position(), 3);
+
+        // Exceed cap; will have to wait until cap increases
+        let t0 = Instant::now();
+        let handle = std::thread::spawn({
+            let policy = QueueBytesPolicy::new(p.pb_qbytes.clone(), q_bytes.clone(), q_cap.clone());
+            move || {
+                policy.wait_permit(4); // needs 4, but cap-cur=1 => blocked
+                policy.account_enqueued(4);
+            }
+        });
+        // After a brief delay, raise cap to allow progress
+        std::thread::sleep(Duration::from_millis(50));
+        q_cap.store(10, Ordering::Relaxed);
+        handle.join().unwrap();
+        assert!(t0.elapsed() >= Duration::from_millis(45));
+        assert_eq!(q_bytes.load(Ordering::Relaxed), 7);
+        assert_eq!(p.pb_qbytes.position(), 7);
+    }
+}

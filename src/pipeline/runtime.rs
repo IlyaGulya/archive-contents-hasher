@@ -11,6 +11,7 @@ use std::os::unix::fs::FileExt;
 use std::os::windows::fs::FileExt;
 
 use crate::types::{Job, Rec};
+use crate::logging::debug;
 
 fn worker_loop(
     rx: chan::Receiver<Job>,
@@ -24,7 +25,10 @@ fn worker_loop(
     window_chunks: u64,
 ) {
     let mut buf = vec![0u8; chunk as usize];
-    while let Ok(job) = rx.recv() {
+    loop {
+        debug("worker waiting for job");
+        let Ok(job) = rx.recv() else { debug("worker channel closed"); break; };
+        debug(format!("worker got job: path={} off={} size={}", job.path, job.off, job.size));
         let mut ctx = ShaCtx::new(&SHA256);
         let mut pos: u64 = 0;
 
@@ -51,7 +55,7 @@ fn worker_loop(
                 }
             };
 
-            if n == 0 { break; }
+            if n == 0 { debug("read 0 bytes -> break"); break; }
 
             ctx.update(&buf[..n]);
             pos += n as u64;
@@ -74,7 +78,8 @@ fn worker_loop(
 
         let digest = ctx.finish();
         let hex = hex::encode(digest.as_ref());
-        let _ = res_tx.send(Rec { path: job.path, size: job.size, hash_hex: hex });
+        let _ = res_tx.send(Rec { path: job.path.clone(), size: job.size, hash_hex: hex });
+        debug(format!("worker finished job: path={} size={}", job.path, job.size));
     }
 }
 
@@ -115,10 +120,58 @@ pub fn spawn_result_collector(
     recs_for_writer: Arc<Mutex<Vec<Rec>>>,
 ) -> std::thread::JoinHandle<()> {
     thread::spawn(move || {
-        while let Ok(r) = res_rx.recv() {
+        loop {
+            let Ok(r) = res_rx.recv() else { debug("collector channel closed"); break; };
+            debug(format!("collector got result: {} ({} bytes)", r.path, r.size));
             pb_files.inc(1);
             let mut v = recs_for_writer.lock().unwrap();
             v.push(r);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel as chan;
+    use indicatif::ProgressBar;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn worker_pool_hashes_and_collector_accumulates() {
+        // temp file
+        let mut tf = NamedTempFile::new().unwrap();
+        let data = b"abc123";
+        tf.write_all(data).unwrap();
+        let f = Arc::new(File::open(tf.path()).unwrap());
+
+        let (tx, rx) = chan::bounded::<Job>(2);
+        let (res_tx, res_rx) = chan::unbounded::<Rec>();
+        let pb_total = ProgressBar::new(data.len() as u64);
+        let pb_qbytes = ProgressBar::new(0);
+        let io_bytes = Arc::new(AtomicU64::new(0));
+        let q_bytes = Arc::new(AtomicU64::new(0));
+
+        let workers = spawn_worker_pool(
+            1, 4, 2, rx, res_tx.clone(), f.clone(), pb_total.clone(), pb_qbytes.clone(), io_bytes.clone(), q_bytes.clone(),
+        );
+        // reserve budget must match reserved window for this job to avoid underflow
+        let job_cost = data.len() as u64; // window >= size in this test
+        q_bytes.store(job_cost, Ordering::Relaxed);
+        pb_qbytes.set_length(job_cost);
+        pb_qbytes.set_position(job_cost);
+        tx.send(Job { path: "file".into(), off: 0, size: data.len() as u64 }).unwrap();
+        drop(res_tx);
+
+        let recs = Arc::new(Mutex::new(Vec::new()));
+        let collector = spawn_result_collector(res_rx, ProgressBar::new(0), recs.clone());
+        collector.join().unwrap();
+        // Stop workers: close tx by dropping all senders (done), then join
+        drop(tx);
+        for h in workers { let _ = h.join(); }
+        let v = recs.lock().unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].size, data.len() as u64);
+    }
 }

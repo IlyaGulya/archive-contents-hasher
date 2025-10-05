@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "tar_to_hashes_csv_fast",
+    name = "archive-contents-hasher",
     version,
     about = "Parallel SHA-256 over uncompressed .tar using random-access reads (pread/seek_read)"
 )]
@@ -40,6 +40,10 @@ pub struct Args {
     /// Sliding window per job: how many chunks each job reserves in the queue budget
     #[arg(long, default_value_t = 8_usize)]
     pub queue_window_chunks: usize,
+
+    /// Enable verbose debug logging to stderr
+    #[arg(long, default_value_t = false)]
+    pub debug: bool,
 }
 
 #[cfg(test)]
