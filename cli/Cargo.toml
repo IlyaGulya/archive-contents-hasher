@@ -23,3 +23,8 @@ tempfile = "3"
 ring = { workspace = true }
 hex = { workspace = true }
 tar = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "cli_throughput"
+harness = false
